@@ -1,0 +1,11 @@
+menu "WakeupSir"
+
+    config WAKEUPSIR_AP_PASSWORD
+        string "Local preview AP password"
+        default ""
+        help
+            Set an 8–63 character password in the local sdkconfig if the
+            USB startup log is unavailable. An empty value generates a
+            random password at each boot.
+
+endmenu

@@ -2,7 +2,9 @@
     .balign 16
     .global wakeupsir_detector_model
 wakeupsir_detector_model:
-#ifdef WAKEUPSIR_YOLO11N
+#ifdef WAKEUPSIR_MODEL_PATH
+    .incbin WAKEUPSIR_MODEL_PATH
+#elif defined(WAKEUPSIR_YOLO11N)
     .incbin "models/coco_detect_yolo11n_320_s8_v1.espdl"
 #else
     .incbin "models/yolo26n_512_s8_s3.espdl"

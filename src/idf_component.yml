@@ -1,0 +1,3 @@
+dependencies:
+  espressif/esp-dl: "==3.3.17"
+  espressif/esp32-camera: "==2.2.0"

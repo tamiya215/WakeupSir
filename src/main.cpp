@@ -1,11 +1,28 @@
+#ifdef WAKEUPSIR_OPTIMIZED_ESP_DL
+#include <cstdio>
+#include <cstring>
+#include <esp_check.h>
+#include <esp_chip_info.h>
+#include <esp_event.h>
+#include <esp_flash.h>
+#include <esp_netif.h>
+#include <esp_timer.h>
+#include <esp_wifi.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <nvs_flash.h>
+#else
 #include <Arduino.h>
+#endif
 #include <esp_camera.h>
 #include <esp_heap_caps.h>
 #include <esp_psram.h>
 #ifdef WAKEUPSIR_USB_PREVIEW
 #include <mbedtls/base64.h>
 #else
+#ifndef WAKEUPSIR_OPTIMIZED_ESP_DL
 #include <WiFi.h>
+#endif
 #include <atomic>
 #include <esp_http_server.h>
 #include <esp_random.h>
@@ -15,22 +32,41 @@
 #endif
 
 namespace {
+#ifdef WAKEUPSIR_OPTIMIZED_ESP_DL
+uint32_t millis() {
+  return esp_timer_get_time() / 1000;
+}
+
+void delay(unsigned ms) {
+  vTaskDelay(pdMS_TO_TICKS(ms));
+}
+
+bool psramFound() {
+  return esp_psram_is_initialized();
+}
+
+#endif
+
 constexpr size_t kMiB = 1024UL * 1024;
 constexpr size_t kExpectedFlash = 16 * kMiB;
 constexpr size_t kExpectedPsram = 8 * kMiB;
 constexpr size_t kTestBytes = 4 * kMiB;
 constexpr uint32_t kPsramCaps = MALLOC_CAP_SPIRAM | MALLOC_CAP_32BIT;
-#ifdef WAKEUPSIR_OBJECT_DETECTION
+#if defined(WAKEUPSIR_OBJECT_DETECTION) && !defined(WAKEUPSIR_YOLO11N_640)
 constexpr size_t kWidth = 320;
 constexpr size_t kHeight = 240;
-#ifdef WAKEUPSIR_YOLO11N
+#else
+constexpr size_t kWidth = 640;
+constexpr size_t kHeight = 480;
+#endif
+#ifdef WAKEUPSIR_OBJECT_DETECTION
+#ifdef WAKEUPSIR_OPTIMIZED_ESP_DL
+constexpr char kAccessPoint[] = "WakeupSir-YOLO11n-Opt";
+#elif defined(WAKEUPSIR_YOLO11N)
 constexpr char kAccessPoint[] = "WakeupSir-YOLO11n";
 #else
 constexpr char kAccessPoint[] = "WakeupSir-YOLO26";
 #endif
-#else
-constexpr size_t kWidth = 640;
-constexpr size_t kHeight = 480;
 #endif
 #ifdef WAKEUPSIR_USB_PREVIEW
 bool usbPreviewReady = false;
@@ -68,6 +104,7 @@ updateRate();
 #ifndef WAKEUPSIR_USB_PREVIEW
 constexpr char kBoundary[] = "\r\n--wakeupsir-frame\r\n";
 std::atomic<unsigned> streamFpsTenths{0};
+std::atomic<uint32_t> streamGeneration{0};
 #ifdef WAKEUPSIR_OBJECT_DETECTION
 std::atomic<bool> inferenceActive{false};
 #endif
@@ -104,7 +141,7 @@ bool startCamera() {
   config.ledc_timer = LEDC_TIMER_0;
   config.ledc_channel = LEDC_CHANNEL_0;
   config.pixel_format = PIXFORMAT_JPEG;
-#ifdef WAKEUPSIR_OBJECT_DETECTION
+#if defined(WAKEUPSIR_OBJECT_DETECTION) && !defined(WAKEUPSIR_YOLO11N_640)
   config.frame_size = FRAMESIZE_QVGA;
   config.jpeg_buffer_size = 96 * 1024;
 #else
@@ -149,7 +186,7 @@ bool measureCamera() {
   const uint32_t start = millis();
   unsigned frames = 0;
   unsigned invalid = 0;
-  while (millis() - start < 5000) {
+  while (millis() - start < 1000) {
     camera_fb_t *frame = esp_camera_fb_get();
     if (frame && isPreviewJpeg(*frame)) {
       ++frames;
@@ -199,6 +236,8 @@ void serveUsbFrame() {
 }
 #else
 esp_err_t previewPage(httpd_req_t *request) {
+  // Release the previous page's synchronous stream, even if its socket is still open.
+  streamGeneration.fetch_add(1);
   httpd_resp_set_type(request, "text/html; charset=utf-8");
   httpd_resp_set_hdr(request, "Cache-Control", "no-store");
 #ifdef WAKEUPSIR_OBJECT_DETECTION
@@ -232,12 +271,14 @@ esp_err_t sendFrame(httpd_req_t *request, const camera_fb_t &frame) {
 }
 
 esp_err_t previewStream(httpd_req_t *request) {
+  const uint32_t generation = streamGeneration.load();
   httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+  httpd_resp_set_hdr(request, "Connection", "close");
   esp_err_t result = httpd_resp_set_type(request, "multipart/x-mixed-replace; boundary=wakeupsir-frame");
   unsigned frames = 0;
   unsigned missedFrames = 0;
   uint32_t windowStart = millis();
-  while (result == ESP_OK && missedFrames < 3) {
+  while (result == ESP_OK && missedFrames < 3 && generation == streamGeneration.load()) {
 #ifdef WAKEUPSIR_OBJECT_DETECTION
     if (inferenceActive.load()) {
       streamFpsTenths.store(0);
@@ -271,7 +312,10 @@ esp_err_t previewStream(httpd_req_t *request) {
     }
   }
   streamFpsTenths.store(0);
-  return result == ESP_OK ? httpd_resp_send_chunk(request, nullptr, 0) : result;
+  if (result == ESP_OK && generation == streamGeneration.load()) {
+    httpd_resp_send_chunk(request, nullptr, 0);
+  }
+  return ESP_FAIL;  // Close the stream socket and let the server accept the next viewer.
 }
 
 #ifdef WAKEUPSIR_OBJECT_DETECTION
@@ -334,29 +378,84 @@ bool startPreviewServers() {
   return false;
 }
 
+#ifdef WAKEUPSIR_OPTIMIZED_ESP_DL
+esp_err_t startOptimizedAccessPoint(char (&password)[64]) {
+  constexpr char tag[] = "WakeupSir AP";
+  ESP_RETURN_ON_ERROR(nvs_flash_init(), tag, "NVS init failed");
+  ESP_RETURN_ON_ERROR(esp_netif_init(), tag, "Network init failed");
+  ESP_RETURN_ON_ERROR(esp_event_loop_create_default(), tag, "Event loop init failed");
+  if (!esp_netif_create_default_wifi_ap()) return ESP_FAIL;
+  wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
+  ESP_RETURN_ON_ERROR(esp_wifi_init(&init), tag, "Wi-Fi init failed");
+  ESP_RETURN_ON_ERROR(esp_wifi_set_storage(WIFI_STORAGE_RAM), tag, "Wi-Fi storage setup failed");
+  constexpr char configuredPassword[] = CONFIG_WAKEUPSIR_AP_PASSWORD;
+  static_assert(sizeof(configuredPassword) == 1 ||
+                (sizeof(configuredPassword) >= 9 && sizeof(configuredPassword) <= sizeof(password)),
+                "Set a Wi-Fi password with 8 to 63 bytes");
+  if (configuredPassword[0]) {
+    std::memcpy(password, configuredPassword, sizeof(configuredPassword));
+  } else {
+    // Enable the RF entropy source before generating the AP password.
+    ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), tag, "Wi-Fi station mode failed");
+    ESP_RETURN_ON_ERROR(esp_wifi_start(), tag, "Wi-Fi radio start failed");
+    snprintf(password, sizeof(password), "%08lx%08lx", static_cast<unsigned long>(esp_random()),
+             static_cast<unsigned long>(esp_random()));
+    ESP_RETURN_ON_ERROR(esp_wifi_stop(), tag, "Wi-Fi station stop failed");
+  }
+  ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_AP), tag, "Wi-Fi AP mode failed");
+  wifi_config_t config{};
+  std::memcpy(config.ap.ssid, kAccessPoint, sizeof(kAccessPoint));
+  std::memcpy(config.ap.password, password, std::strlen(password) + 1);
+  config.ap.ssid_len = sizeof(kAccessPoint) - 1;
+  config.ap.channel = 1;
+  config.ap.authmode = WIFI_AUTH_WPA2_PSK;
+  config.ap.max_connection = 1;
+  ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_AP, &config), tag, "Wi-Fi AP config failed");
+  return esp_wifi_start();
+}
+#endif
+
 void startPreview() {
+#ifndef WAKEUPSIR_OPTIMIZED_ESP_DL
   if (!WiFi.mode(WIFI_AP)) {
     puts("[Preview] Wi-Fi AP mode failed");
     return;
   }
+#endif
+#ifdef WAKEUPSIR_OPTIMIZED_ESP_DL
+  char password[64];
+  bool ready = startOptimizedAccessPoint(password) == ESP_OK;
+#else
   char password[17];
   snprintf(password, sizeof(password), "%08lx%08lx", static_cast<unsigned long>(esp_random()),
            static_cast<unsigned long>(esp_random()));
   bool ready = WiFi.softAP(kAccessPoint, password, 1, false, 1);
+#endif
 #ifdef WAKEUPSIR_OBJECT_DETECTION
+  unsigned startupInferenceMs = 0;
   if (ready) {
     camera_fb_t *frame = esp_camera_fb_get();
-    ready = frame && isPreviewJpeg(*frame) && startObjectDetector(frame);
+    ready = frame && isPreviewJpeg(*frame) && startObjectDetector(frame, startupInferenceMs);
     if (frame) esp_camera_fb_return(frame);
   }
 #endif
   if (!ready || !startPreviewServers()) {
+#ifdef WAKEUPSIR_OPTIMIZED_ESP_DL
+    esp_wifi_stop();
+#else
     WiFi.mode(WIFI_OFF);
+#endif
     puts("[Preview] Failed to start local preview");
     return;
   }
+#ifdef WAKEUPSIR_OPTIMIZED_ESP_DL
+  printf("[YOLO11n] Startup model inference: %u ms\n"
+           "[Preview] Wi-Fi: %s\n[Preview] Password: %s\n[Preview] URL: http://192.168.4.1/\n",
+           startupInferenceMs, kAccessPoint, password);
+#else
   printf("[Preview] Wi-Fi: %s\n[Preview] Password: %s\n[Preview] URL: http://%s/\n",
          kAccessPoint, password, WiFi.softAPIP().toString().c_str());
+#endif
 }
 #endif
 
@@ -398,26 +497,48 @@ const char *testPsram() {
 void printReport() {
   printf("[WakeupSir] uptime=%lu ms board=%s\n", static_cast<unsigned long>(millis()),
          boardMatches ? "PASS" : "FAIL (unexpected chip or memory size)");
+#ifdef WAKEUPSIR_OPTIMIZED_ESP_DL
+  esp_chip_info_t chip{};
+  esp_chip_info(&chip);
+  printf("Chip: ESP32-S3 rev %u.%u, %u cores, %u MHz\n",
+         chip.revision / 100U, chip.revision % 100U, static_cast<unsigned>(chip.cores),
+         CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ);
+  printf("[YOLO11n] ESP-DL 3.3.17, data cache %u KiB\n", CONFIG_ESP32S3_DATA_CACHE_SIZE / 1024U);
+  uint32_t flashBytes = 0;
+  esp_flash_get_size(nullptr, &flashBytes);
+  printf("Flash: %lu bytes\n", static_cast<unsigned long>(flashBytes));
+#else
   const unsigned revision = ESP.getChipRevision();
   printf("Chip: %s rev %u.%u, %u cores, %lu MHz\n", ESP.getChipModel(),
          revision / 100, revision % 100, static_cast<unsigned>(ESP.getChipCores()),
          static_cast<unsigned long>(ESP.getCpuFreqMHz()));
   printf("Flash: %lu bytes\n", static_cast<unsigned long>(ESP.getFlashChipSize()));
+#endif
   printf("PSRAM: %zu bytes, free %lu bytes, largest block %zu bytes\n",
-         esp_psram_get_size(), static_cast<unsigned long>(ESP.getFreePsram()),
+         esp_psram_get_size(), static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
          heap_caps_get_largest_free_block(kPsramCaps));
   printf("PSRAM read/write: %s\n", psramResult);
   fflush(stdout);
 }
 }  // namespace
 
+#ifdef WAKEUPSIR_OPTIMIZED_ESP_DL
+extern "C" void app_main() {
+#else
 void setup() {
+#endif
   // The SDK console mirrors stdout to the built-in USB Serial/JTAG port.
   puts("[WakeupSir] Starting PSRAM diagnostic");
   fflush(stdout);
+#ifdef WAKEUPSIR_OPTIMIZED_ESP_DL
+  uint32_t flashBytes = 0;
+  boardMatches = esp_flash_get_size(nullptr, &flashBytes) == ESP_OK &&
+                 flashBytes == kExpectedFlash && esp_psram_get_size() == kExpectedPsram;
+#else
   boardMatches = strcmp(ESP.getChipModel(), "ESP32-S3") == 0 &&
                  ESP.getFlashChipSize() == kExpectedFlash &&
                  esp_psram_get_size() == kExpectedPsram;
+#endif
   psramResult = testPsram();
   printReport();
   printf("[Camera] Starting OV3660 %zux%zu JPEG capture\n", kWidth, kHeight);
@@ -428,6 +549,7 @@ void setup() {
   fflush(stdout);
 }
 
+#ifndef WAKEUPSIR_OPTIMIZED_ESP_DL
 void loop() {
 #ifdef WAKEUPSIR_USB_PREVIEW
   if (usbPreviewReady) {
@@ -437,3 +559,4 @@ void loop() {
 #endif
   delay(1000);
 }
+#endif

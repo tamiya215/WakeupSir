@@ -1,0 +1,18 @@
+idf_component_register(
+    SRCS "main.cpp" "yolo26/coco_classes.cpp" "yolo26/model.S" "yolo26/preview.cpp"
+    PRIV_REQUIRES esp_event esp_http_server esp_netif esp_psram esp_timer esp_wifi nvs_flash spi_flash
+)
+
+if(WAKEUPSIR_YOLO11N_640)
+    set(model "${PROJECT_DIR}/models/coco_detect_yolo11n_s8_v1.espdl")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE WAKEUPSIR_YOLO11N_640)
+else()
+    set(model "${PROJECT_DIR}/models/coco_detect_yolo11n_320_s8_v1.espdl")
+endif()
+set_source_files_properties(yolo26/model.S PROPERTIES OBJECT_DEPENDS "${model}")
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    WAKEUPSIR_OPTIMIZED_ESP_DL
+    WAKEUPSIR_OBJECT_DETECTION
+    WAKEUPSIR_YOLO11N
+    WAKEUPSIR_MODEL_PATH="${model}"
+)

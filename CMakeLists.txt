@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.16)
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+if(WAKEUPSIR_YOLO11N_640)
+    set(SDKCONFIG_DEFAULTS "sdkconfig.defaults;sdkconfig.yolo11n-640.defaults")
+endif()
+project(wakeupsir_yolo11n_optimized)

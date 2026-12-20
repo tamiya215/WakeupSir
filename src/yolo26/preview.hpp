@@ -3,7 +3,7 @@
 #include <esp_camera.h>
 #include <esp_http_server.h>
 
-bool startObjectDetector(camera_fb_t *sample);
+bool startObjectDetector(camera_fb_t *sample, unsigned &elapsedMs);
 esp_err_t handleDetectionPreview(httpd_req_t *request);
 esp_err_t handleObjectDetection(httpd_req_t *request);
 
@@ -78,7 +78,8 @@ async function updateRate(session) {
     if (!response.ok) throw new Error(response.status);
     const rate = Number(await response.text());
     if (session === previewSession) {
-      statusLine.textContent = rate ? `카메라 미리보기 · 320 × 240 · ${rate.toFixed(1)} fps` : '카메라 연결 중…';
+      const size = preview.naturalWidth ? ` · ${preview.naturalWidth} × ${preview.naturalHeight}` : '';
+      statusLine.textContent = rate ? `카메라 미리보기${size} · ${rate.toFixed(1)} fps` : '카메라 연결 중…';
     }
   } catch {
     if (session === previewSession) statusLine.textContent = '카메라 연결 끊김';
@@ -97,6 +98,14 @@ function startPreview() {
 }
 resume.onclick = startPreview;
 startPreview();
+window.addEventListener('pagehide', () => {
+  ++previewSession;
+  clearTimeout(retryTimer);
+  preview.removeAttribute('src');
+});
+window.addEventListener('pageshow', event => {
+  if (event.persisted && live) startPreview();
+});
 
 button.onclick = async () => {
   live = false;
@@ -106,25 +115,41 @@ button.onclick = async () => {
   button.disabled = true;
   statusLine.textContent = 'ESP32에서 객체 인식 중…';
   try {
-    const response = await fetch('/detect', {cache:'no-store'});
+    const response = await fetch('/detect?series=1', {cache:'no-store'});
     if (!response.ok) throw new Error(await response.text());
     const boxes = JSON.parse(response.headers.get('X-Detections'));
     const elapsed = Number(response.headers.get('X-Inference-Ms'));
+    const series = JSON.parse(response.headers.get('X-Detection-Series'));
     drawImage(await loadImage(response));
-    ctx.font = 'bold 11px system-ui';
-    ctx.lineWidth = 2;
-    for (const {box:[x1,y1,x2,y2], label, score} of boxes) {
-      const text = `${label} ${Math.round(score * 100)}%`;
-      const y = Math.max(0, y1 - 15);
-      const x = Math.min(x1, canvas.width - ctx.measureText(text).width - 8);
-      ctx.strokeStyle = '#87e5bc';
+    ctx.font = 'bold 12px system-ui';
+    for (const {box:[x1,y1,x2,y2], label, score, votes} of boxes) {
+      const confirmed = !votes || votes >= 2;
+      const color = label === 'bed' ? '#ffb84d' : '#87e5bc';
+      const voteText = votes && series ? ` (${votes}/${series.samples})` : '';
+      const text = `${label} ${Math.round(score * 100)}%${voteText}`;
+      const y = Math.max(0, y1 - 17);
+      const w = ctx.measureText(text).width + 8;
+      const x = Math.max(0, Math.min(x1, canvas.width - w));
+      ctx.save();
+      ctx.lineWidth = confirmed ? 3 : 1.5;
+      if (!confirmed) ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = color;
       ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
-      ctx.fillStyle = '#142c24';
-      ctx.fillRect(x, y, ctx.measureText(text).width + 8, 15);
+      ctx.restore();
+      ctx.fillStyle = label === 'bed' ? '#332208' : '#142c24';
+      ctx.fillRect(x, y, w, 17);
       ctx.fillStyle = '#f2f5f7';
-      ctx.fillText(text, x + 4, y + 11);
+      ctx.fillText(text, x + 4, y + 12);
     }
-    statusLine.textContent = `검출 ${boxes.length}개 · 추론 ${(elapsed / 1000).toFixed(2)}초`;
+    if (series) {
+      const personVerdict = series.personConfirmed ? '사람 있음' :
+        series.personFrames >= 1 ? '사람 후보(1장)' : '사람 없음';
+      const bedVerdict = series.bedConfirmed ? '침대 있음' :
+        series.bedFrames >= 1 ? '침대 후보(1장)' : '침대 없음';
+      statusLine.textContent = `${personVerdict} (${series.personFrames}/${series.samples}) · ${bedVerdict} (${series.bedFrames}/${series.samples}) · ${series.model} · 평균 추론 ${(series.avgInferenceMs / 1000).toFixed(2)}초 · 총 ${(series.durationMs / 1000).toFixed(1)}초 · 표시 ${series.representative}번`;
+    } else {
+      statusLine.textContent = `검출 ${boxes.length}개 · 추론 ${(elapsed / 1000).toFixed(2)}초`;
+    }
   } catch (error) {
     statusLine.textContent = '인식 실패 · ' + error.message;
   } finally {

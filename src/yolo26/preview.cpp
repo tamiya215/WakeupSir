@@ -1,6 +1,13 @@
 #include "preview.hpp"
+#ifdef WAKEUPSIR_YOLO11N
+#include "coco_classes.hpp"
+#include <dl_detect_yolo11_postprocessor.hpp>
+#include <dl_image_jpeg.hpp>
+#else
 #include "yolo26.hpp"
+#endif
 #include <algorithm>
+#ifndef WAKEUPSIR_OPTIMIZED_ESP_DL
 #include <dl_module_concat.hpp>
 #include <dl_module_creator.hpp>
 #include <dl_module_matmul.hpp>
@@ -13,26 +20,41 @@
 #include <dl_module_transpose.hpp>
 #ifdef WAKEUPSIR_YOLO11N
 #include <dl_base_shape.hpp>
-#include <dl_detect_yolo11_postprocessor.hpp>
-#include <dl_image_jpeg.hpp>
 #include <dl_module_slice.hpp>
 #include <dl_module_split.hpp>
 #endif
+#endif
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
+#ifdef WAKEUPSIR_OPTIMIZED_ESP_DL
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <cstring>
+#endif
 #include <memory>
 
 extern const char wakeupsir_detector_model[];
+#ifndef WAKEUPSIR_OPTIMIZED_ESP_DL
 extern bool yoloMissingKernel;
+#endif
 
 namespace {
 constexpr int kMaxDetections = 12;
 constexpr int kClassCount = 80;
 constexpr float kThreshold = 0.25f;
+#ifdef WAKEUPSIR_OPTIMIZED_ESP_DL
+constexpr int kPersonClass = 0;
+constexpr int kBedClass = 59;
+#endif
 std::unique_ptr<dl::Model> model;
 #ifdef WAKEUPSIR_YOLO11N
+#ifdef WAKEUPSIR_YOLO11N_640
+constexpr int kInputSide = 640;
+constexpr char kModelName[] = "YOLO11n 640";
+#else
 constexpr int kInputSide = 320;
 constexpr char kModelName[] = "YOLO11n";
+#endif
 std::unique_ptr<dl::image::ImagePreprocessor> preprocessor;
 std::unique_ptr<dl::detect::yolo11PostProcessor> detector;
 #else
@@ -41,6 +63,7 @@ constexpr char kModelName[] = "YOLO26";
 std::unique_ptr<YOLO26> detector;
 #endif
 
+#ifndef WAKEUPSIR_OPTIMIZED_ESP_DL
 void registerYoloOperators() {
   // Arduino links a reduced ESP-DL registry. Use the SDK's existing implementations.
   using namespace dl::module;
@@ -60,6 +83,7 @@ void registerYoloOperators() {
   registry->register_module("Split", Split::deserialize);
 #endif
 }
+#endif
 
 bool detect(const camera_fb_t &frame, std::vector<dl::detect::result_t> &boxes, unsigned &elapsedMs) {
   if (!detector || frame.format != PIXFORMAT_JPEG || !frame.buf || !frame.len) {
@@ -82,14 +106,18 @@ bool detect(const camera_fb_t &frame, std::vector<dl::detect::result_t> &boxes, 
   heap_caps_free(image.data);
 
   const int64_t start = esp_timer_get_time();
+#ifndef WAKEUPSIR_OPTIMIZED_ESP_DL
   yoloMissingKernel = false;
+#endif
   model->run();
   elapsedMs = (esp_timer_get_time() - start) / 1000;
+#ifndef WAKEUPSIR_OPTIMIZED_ESP_DL
   if (yoloMissingKernel) {
     printf("[%s] Inference failed: required kernel not registered\n", kModelName);
     fflush(stdout);
     return false;
   }
+#endif
 #ifdef WAKEUPSIR_YOLO11N
   detector->clear_result();
   detector->postprocess();
@@ -153,27 +181,244 @@ bool supportedTensors(dl::Model &candidate) {
   return true;
 }
 
-esp_err_t sendJpeg(httpd_req_t *request, camera_fb_t *frame) {
-  if (!frame) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "Camera frame unavailable");
+esp_err_t sendJpeg(httpd_req_t *request, const camera_fb_t &frame) {
   httpd_resp_set_type(request, "image/jpeg");
   httpd_resp_set_hdr(request, "Cache-Control", "no-store");
-  const esp_err_t result = httpd_resp_send(request, reinterpret_cast<const char *>(frame->buf), frame->len);
-  esp_camera_fb_return(frame);
-  return result;
+  return httpd_resp_send(request, reinterpret_cast<const char *>(frame.buf), frame.len);
 }
+
+using CameraFrame = std::unique_ptr<camera_fb_t, decltype(&esp_camera_fb_return)>;
+
+CameraFrame captureDetectionFrame() {
+  // Drop the queued JPEG so the camera can supply a fresh detection frame.
+  if (esp_camera_available_frames()) {
+    CameraFrame queued(esp_camera_fb_get(), esp_camera_fb_return);
+  }
+  return CameraFrame(esp_camera_fb_get(), esp_camera_fb_return);
+}
+
+esp_err_t sendDetection(httpd_req_t *request, const camera_fb_t &frame,
+                        const std::vector<dl::detect::result_t> &boxes, unsigned elapsedMs) {
+  char json[1400] = "[";
+  size_t used = 1;
+  for (const auto &box : boxes) {
+    if (box.category < 0 || box.category >= kClassCount || box.box_area() <= 0) continue;
+#ifdef WAKEUPSIR_OPTIMIZED_ESP_DL
+    if (box.category != kPersonClass && box.category != kBedClass) continue;
+#endif
+    const int written = snprintf(json + used, sizeof(json) - used,
+                                 "%s{\"label\":\"%s\",\"score\":%.3f,\"box\":[%d,%d,%d,%d]}",
+                                 used == 1 ? "" : ",", coco_classes[box.category], box.score,
+                                 box.box[0], box.box[1], box.box[2], box.box[3]);
+    if (written < 0 || static_cast<size_t>(written) >= sizeof(json) - used - 1) break;
+    used += written;
+  }
+  json[used++] = ']';
+  json[used] = '\0';
+  char duration[16];
+  snprintf(duration, sizeof(duration), "%u", elapsedMs);
+  httpd_resp_set_hdr(request, "X-Detections", json);
+  httpd_resp_set_hdr(request, "X-Inference-Ms", duration);
+  return sendJpeg(request, frame);
+}
+
+#ifdef WAKEUPSIR_OPTIMIZED_ESP_DL
+struct SeriesTrack {
+  int category;
+  float sum[4];
+  float weight;
+  float scoreSum;
+  unsigned votes;
+  int lastSample;
+
+  void average(int out[4]) const {
+    for (int i = 0; i < 4; ++i) out[i] = static_cast<int>(sum[i] / weight + 0.5f);
+  }
+};
+
+float boxIoU(const int a[4], const std::vector<int> &b) {
+  const int ix = std::max(0, std::min(a[2], b[2]) - std::max(a[0], b[0]));
+  const int iy = std::max(0, std::min(a[3], b[3]) - std::max(a[1], b[1]));
+  const float inter = static_cast<float>(ix) * iy;
+  const float areaA = static_cast<float>(a[2] - a[0]) * (a[3] - a[1]);
+  const float areaB = static_cast<float>(b[2] - b[0]) * (b[3] - b[1]);
+  const float uni = areaA + areaB - inter;
+  return uni > 0 ? inter / uni : 0;
+}
+
+esp_err_t detectSeries(httpd_req_t *request) {
+  constexpr unsigned kSamples = 5;
+  constexpr int64_t kCapturePeriodUs = 500000;
+  constexpr unsigned kConfirmVotes = 2;
+  constexpr float kMatchIoU = 0.35f;
+
+  struct StoredFrame {
+    std::unique_ptr<uint8_t, decltype(&heap_caps_free)> buf{nullptr, heap_caps_free};
+    camera_fb_t fb{};
+  };
+  StoredFrame captured[kSamples];
+  const int64_t started = esp_timer_get_time();
+
+  // Phase 1: Capture 5 fresh frames at 0.5 s intervals into PSRAM first.
+  for (unsigned sample = 0; sample < kSamples; ++sample) {
+    if (sample > 0) {
+      const int64_t waitUs = started + static_cast<int64_t>(sample) * kCapturePeriodUs - esp_timer_get_time();
+      if (waitUs > 0) {
+        vTaskDelay(pdMS_TO_TICKS((waitUs + 999) / 1000) + 1);
+      }
+    }
+    CameraFrame frame = captureDetectionFrame();
+    if (!frame || !frame->buf || !frame->len) {
+      return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "Detection series could not capture five frames");
+    }
+    captured[sample].buf.reset(static_cast<uint8_t *>(
+        heap_caps_malloc(frame->len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
+    if (!captured[sample].buf) {
+      return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "No memory for detection series");
+    }
+    std::memcpy(captured[sample].buf.get(), frame->buf, frame->len);
+    captured[sample].fb = *frame;
+    captured[sample].fb.buf = captured[sample].buf.get();
+  }
+
+  // Phase 2: Run inference on the 5 captured frames and merge boxes across frames.
+  std::vector<dl::detect::result_t> boxes;
+  std::vector<SeriesTrack> tracks;
+  unsigned personFrames = 0;
+  unsigned bedFrames = 0;
+  unsigned totalInferenceMs = 0;
+  unsigned representativeIndex = 0;
+  unsigned representativeMs = 0;
+  float bestFrameRank = -1.0f;
+
+  unsigned validSamples = 0;
+  for (unsigned sample = 0; sample < kSamples; ++sample) {
+    if (sample > 0) {
+      vTaskDelay(2);
+    }
+    unsigned elapsedMs = 0;
+    if (!detect(captured[sample].fb, boxes, elapsedMs)) {
+      printf("[%s] Skipping frame %u/%u (decode/inference failed)\n", kModelName, sample + 1, kSamples);
+      continue;
+    }
+    ++validSamples;
+    totalInferenceMs += elapsedMs;
+
+    float personScore = 0;
+    float bedScore = 0;
+    for (const auto &box : boxes) {
+      if ((box.category != kPersonClass && box.category != kBedClass) || box.box.size() < 4 || box.box_area() <= 0) {
+        continue;
+      }
+      if (box.category == kPersonClass) {
+        personScore = std::max(personScore, box.score);
+      } else {
+        bedScore = std::max(bedScore, box.score);
+      }
+
+      SeriesTrack *match = nullptr;
+      float bestIoU = kMatchIoU;
+      for (auto &track : tracks) {
+        if (track.category != box.category || track.lastSample == static_cast<int>(sample)) continue;
+        int mean[4];
+        track.average(mean);
+        const float iou = boxIoU(mean, box.box);
+        if (iou >= bestIoU) {
+          bestIoU = iou;
+          match = &track;
+        }
+      }
+      if (!match) {
+        tracks.push_back(SeriesTrack{box.category, {0, 0, 0, 0}, 0, 0, 0, -1});
+        match = &tracks.back();
+      }
+      for (int i = 0; i < 4; ++i) match->sum[i] += box.score * box.box[i];
+      match->weight += box.score;
+      match->scoreSum += box.score;
+      ++match->votes;
+      match->lastSample = static_cast<int>(sample);
+    }
+    if (personScore > 0) ++personFrames;
+    if (bedScore > 0) ++bedFrames;
+
+    // Prefer the strongest person frame, otherwise the strongest bed frame, otherwise the latest frame.
+    const float frameRank = personScore > 0 ? (2.0f + personScore) : (bedScore > 0 ? (1.0f + bedScore) : 0.0f);
+    if (frameRank >= bestFrameRank) {
+      bestFrameRank = frameRank;
+      representativeIndex = sample;
+      representativeMs = elapsedMs;
+    }
+  }
+
+  if (validSamples == 0) {
+    return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "Detection series inference failed");
+  }
+
+  std::sort(tracks.begin(), tracks.end(), [](const SeriesTrack &a, const SeriesTrack &b) {
+    if (a.votes != b.votes) return a.votes > b.votes;
+    return (a.scoreSum / a.votes) > (b.scoreSum / b.votes);
+  });
+
+  char json[1400] = "[";
+  size_t used = 1;
+  bool personConfirmed = false;
+  bool bedConfirmed = false;
+  for (const auto &track : tracks) {
+    int mean[4];
+    track.average(mean);
+    const float avgScore = track.scoreSum / track.votes;
+    if (track.votes >= kConfirmVotes) {
+      if (track.category == kPersonClass) personConfirmed = true;
+      if (track.category == kBedClass) bedConfirmed = true;
+    }
+    const int written = snprintf(json + used, sizeof(json) - used,
+                                 "%s{\"label\":\"%s\",\"score\":%.3f,\"votes\":%u,\"box\":[%d,%d,%d,%d]}",
+                                 used == 1 ? "" : ",", coco_classes[track.category], avgScore, track.votes,
+                                 mean[0], mean[1], mean[2], mean[3]);
+    if (written < 0 || static_cast<size_t>(written) >= sizeof(json) - used - 1) break;
+    used += written;
+  }
+  json[used++] = ']';
+  json[used] = '\0';
+
+  char duration[16];
+  snprintf(duration, sizeof(duration), "%u", representativeMs);
+  char summary[224];
+  snprintf(summary, sizeof(summary),
+           "{\"model\":\"%s\",\"samples\":%u,\"personFrames\":%u,\"bedFrames\":%u,"
+           "\"personConfirmed\":%s,\"bedConfirmed\":%s,\"avgInferenceMs\":%u,"
+           "\"durationMs\":%u,\"representative\":%u}",
+           kModelName, validSamples, personFrames, bedFrames,
+           personConfirmed ? "true" : "false", bedConfirmed ? "true" : "false",
+           totalInferenceMs / validSamples,
+           static_cast<unsigned>((esp_timer_get_time() - started) / 1000),
+           representativeIndex + 1);
+  httpd_resp_set_hdr(request, "X-Detections", json);
+  httpd_resp_set_hdr(request, "X-Inference-Ms", duration);
+  httpd_resp_set_hdr(request, "X-Detection-Series", summary);
+  return sendJpeg(request, captured[representativeIndex].fb);
+}
+#endif
 }  // namespace
 
-bool startObjectDetector(camera_fb_t *sample) {
+bool startObjectDetector(camera_fb_t *sample, unsigned &elapsedMs) {
   if (!sample) {
     printf("[%s] No startup JPEG\n", kModelName);
     return false;
   }
   const size_t freePsram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+#ifdef WAKEUPSIR_YOLO11N_640
+  // The 640 model's activations and weights do not fit together in 8 MiB of PSRAM.
+  const bool copyParameters = false;
+#else
   const bool copyParameters = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) >= 7 * 1024 * 1024;
+#endif
   printf("[%s] Loading INT8 %d model; weights in %s; free PSRAM %zu bytes\n", kModelName,
          kInputSide, copyParameters ? "PSRAM" : "flash", freePsram);
   fflush(stdout);
+#ifndef WAKEUPSIR_OPTIMIZED_ESP_DL
   registerYoloOperators();
+#endif
   auto candidate = std::make_unique<dl::Model>(wakeupsir_detector_model, fbs::MODEL_LOCATION_IN_FLASH_RODATA,
                                                0, dl::MEMORY_MANAGER_GREEDY, nullptr, copyParameters);
   if (!supportedTensors(*candidate)) {
@@ -194,45 +439,31 @@ bool startObjectDetector(camera_fb_t *sample) {
 #else
   detector = std::make_unique<YOLO26>(model.get(), kMaxDetections, kThreshold);
 #endif
-  std::vector<dl::detect::result_t> boxes;
-  unsigned elapsedMs = 0;
-  return detect(*sample, boxes, elapsedMs);
+  elapsedMs = 0;
+  return true;
 }
 
 esp_err_t handleDetectionPreview(httpd_req_t *request) {
-  return sendJpeg(request, esp_camera_fb_get());
+  CameraFrame frame(esp_camera_fb_get(), esp_camera_fb_return);
+  if (!frame) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "Camera frame unavailable");
+  return sendJpeg(request, *frame);
 }
 
 esp_err_t handleObjectDetection(httpd_req_t *request) {
-  // Drop the queued JPEG so the camera can supply a fresh detection frame.
-  if (esp_camera_available_frames()) {
-    camera_fb_t *queued = esp_camera_fb_get();
-    if (queued) esp_camera_fb_return(queued);
+#ifdef WAKEUPSIR_OPTIMIZED_ESP_DL
+  char query[24];
+  char series[2];
+  if (httpd_req_get_url_query_str(request, query, sizeof(query)) == ESP_OK &&
+      httpd_query_key_value(query, "series", series, sizeof(series)) == ESP_OK &&
+      std::strcmp(series, "1") == 0) {
+    return detectSeries(request);
   }
-  camera_fb_t *frame = esp_camera_fb_get();
+#endif
+  CameraFrame frame = captureDetectionFrame();
   std::vector<dl::detect::result_t> boxes;
   unsigned elapsedMs = 0;
   if (!frame || !detect(*frame, boxes, elapsedMs)) {
-    if (frame) esp_camera_fb_return(frame);
     return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "Camera inference failed");
   }
-
-  char json[1400] = "[";
-  size_t used = 1;
-  for (const auto &box : boxes) {
-    if (box.category < 0 || box.category >= kClassCount || box.box_area() <= 0) continue;
-    const int written = snprintf(json + used, sizeof(json) - used,
-                                 "%s{\"label\":\"%s\",\"score\":%.3f,\"box\":[%d,%d,%d,%d]}",
-                                 used == 1 ? "" : ",", coco_classes[box.category], box.score,
-                                 box.box[0], box.box[1], box.box[2], box.box[3]);
-    if (written < 0 || static_cast<size_t>(written) >= sizeof(json) - used - 1) break;
-    used += written;
-  }
-  json[used++] = ']';
-  json[used] = '\0';
-  char duration[16];
-  snprintf(duration, sizeof(duration), "%u", elapsedMs);
-  httpd_resp_set_hdr(request, "X-Detections", json);
-  httpd_resp_set_hdr(request, "X-Inference-Ms", duration);
-  return sendJpeg(request, frame);
+  return sendDetection(request, *frame, boxes, elapsedMs);
 }
