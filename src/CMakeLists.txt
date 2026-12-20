@@ -3,7 +3,16 @@ idf_component_register(
     PRIV_REQUIRES esp_event esp_http_server esp_netif esp_psram esp_timer esp_wifi nvs_flash spi_flash
 )
 
-if(WAKEUPSIR_YOLO11N_640)
+if(WAKEUPSIR_TWO_CLASS)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE WAKEUPSIR_TWO_CLASS)
+    if(WAKEUPSIR_YOLO11N_416)
+        set(model "${PROJECT_DIR}/models/wakeupsir_yolo11n_416_s8_v1.espdl")
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE WAKEUPSIR_YOLO11N_416)
+    else()
+        set(model "${PROJECT_DIR}/models/wakeupsir_yolo11n_640_s8_v1.espdl")
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE WAKEUPSIR_YOLO11N_640)
+    endif()
+elseif(WAKEUPSIR_YOLO11N_640)
     set(model "${PROJECT_DIR}/models/coco_detect_yolo11n_s8_v1.espdl")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE WAKEUPSIR_YOLO11N_640)
 else()

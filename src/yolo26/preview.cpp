@@ -40,17 +40,37 @@ extern bool yoloMissingKernel;
 
 namespace {
 constexpr int kMaxDetections = 12;
+#ifdef WAKEUPSIR_TWO_CLASS
+constexpr int kClassCount = 2;
+constexpr int kPersonClass = 0;
+constexpr int kBedClass = 1;
+constexpr const char *kTwoClasses[kClassCount] = {"person", "bed"};
+inline const char *className(int category) {
+  return (category >= 0 && category < kClassCount) ? kTwoClasses[category] : "unknown";
+}
+#else
 constexpr int kClassCount = 80;
-constexpr float kThreshold = 0.25f;
 #ifdef WAKEUPSIR_OPTIMIZED_ESP_DL
 constexpr int kPersonClass = 0;
 constexpr int kBedClass = 59;
 #endif
+inline const char *className(int category) {
+  return (category >= 0 && category < kClassCount) ? coco_classes[category] : "unknown";
+}
+#endif
+constexpr float kThreshold = 0.25f;
 std::unique_ptr<dl::Model> model;
 #ifdef WAKEUPSIR_YOLO11N
 #ifdef WAKEUPSIR_YOLO11N_640
 constexpr int kInputSide = 640;
+#ifdef WAKEUPSIR_TWO_CLASS
+constexpr char kModelName[] = "WakeupSir v1 640";
+#else
 constexpr char kModelName[] = "YOLO11n 640";
+#endif
+#elif defined(WAKEUPSIR_YOLO11N_416)
+constexpr int kInputSide = 416;
+constexpr char kModelName[] = "WakeupSir v1 416";
 #else
 constexpr int kInputSide = 320;
 constexpr char kModelName[] = "YOLO11n";
@@ -141,7 +161,7 @@ bool detect(const camera_fb_t &frame, std::vector<dl::detect::result_t> &boxes, 
   printf("[%s] Inference OK: %u ms, %zu detections\n", kModelName, elapsedMs, boxes.size());
   for (const auto &box : boxes) {
     if (box.category >= 0 && box.category < kClassCount) {
-      printf("[%s] %s %.2f [%d,%d,%d,%d]\n", kModelName, coco_classes[box.category], box.score,
+      printf("[%s] %s %.2f [%d,%d,%d,%d]\n", kModelName, className(box.category), box.score,
              box.box[0], box.box[1], box.box[2], box.box[3]);
     }
   }
@@ -208,7 +228,7 @@ esp_err_t sendDetection(httpd_req_t *request, const camera_fb_t &frame,
 #endif
     const int written = snprintf(json + used, sizeof(json) - used,
                                  "%s{\"label\":\"%s\",\"score\":%.3f,\"box\":[%d,%d,%d,%d]}",
-                                 used == 1 ? "" : ",", coco_classes[box.category], box.score,
+                                 used == 1 ? "" : ",", className(box.category), box.score,
                                  box.box[0], box.box[1], box.box[2], box.box[3]);
     if (written < 0 || static_cast<size_t>(written) >= sizeof(json) - used - 1) break;
     used += written;
@@ -395,7 +415,7 @@ esp_err_t detectSeries(httpd_req_t *request) {
     }
     const int written = snprintf(json + used, sizeof(json) - used,
                                  "%s{\"label\":\"%s\",\"score\":%.3f,\"votes\":%u,\"box\":[%d,%d,%d,%d]}",
-                                 used == 1 ? "" : ",", coco_classes[track.category], avgScore, track.votes,
+                                 used == 1 ? "" : ",", className(track.category), avgScore, track.votes,
                                  mean[0], mean[1], mean[2], mean[3]);
     if (written < 0 || static_cast<size_t>(written) >= sizeof(json) - used - 1) break;
     used += written;

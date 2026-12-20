@@ -59,9 +59,18 @@ pio device monitor --port /dev/cu.usbmodem5D2F0134341 --baud 115200
 
 사용자는 사람과 침대만 필요할 것 같다고 말했다. 알람시계는 위치나 각도가 바뀔 수 있으므로 고정 침대 영역 대신 현재 카메라 화면에서 침대 위치를 자동으로 찾는 방향이 맞다. 기상 판정은 아직 구현하지 않았다.
 
-1. **2종(`person`, `bed`) 전용 모델 파인튜닝 및 해상도 비교 (검토 중)**:
-   - 현재 모델은 COCO 80클래스 범용 모델이다. Roboflow Universe(`Object Detection`, 침대 옆/이불 덮은 구도 예: `Sleeping Person Models(ver2)` 등) + COCO에서 `person`·`bed`가 함께 있는 이미지 + 실제 OV3660으로 찍은 내 방 사진(50~150장, 웹 **사진 저장** 버튼 활용)을 합쳐 `0: person`, `1: bed` 2클래스로 YOLO11n을 **640 기준**으로 파인튜닝하는 방향을 논의했다.
-   - 학습된 `.pt` 가중치에서 `esp-ppq`로 **640×640**과 **416×416(또는 320×320)** INT8 `.espdl`을 둘 다 변환해 보드에서 정확도와 속도를 비교할 계획이다.
+1. **2종(`person`, `bed`) 전용 모델 v1 파인튜닝 및 `.espdl` 변환 완료 (데스크탑 RTX 3070, 맥북 실기 검증 대기)**:
+   - 데스크탑(Windows + RTX 3070)의 `training/` 파이프라인으로 COCO 2017(`bed` 포함 + 여유 `person`: train 4,082 / val 199) + Roboflow `lying-in-bed` v4(train 1,377 / val 196, `yolo11l.pt`로 `bed` 989박스 오토 라벨링)를 합쳐 총 **train 5,459장 / val 395장** 데이터셋(`0: person`, `1: bed`)을 구성해 YOLO11n 640×640 60에폭 파인튜닝을 완료했다.
+   - 검증 지표 (`best.pt`): **전체 `mAP50 = 0.811` / `mAP50-95 = 0.619`** (`person mAP50 = 0.775`, `bed mAP50 = 0.847`).
+   - `esp-ppq 1.3.16`으로 ESP32-S3 INT8 `.espdl` 2종을 생성하고 펌웨어 환경(`WAKEUPSIR_TWO_CLASS`)을 추가했다(아직 맥북 ESP32-S3 실기 미검증):
+     - `wakeupsir-v1-640` (`models/wakeupsir_yolo11n_640_s8_v1.espdl`, 640×640 INT8)
+     - `wakeupsir-v1-416` (`models/wakeupsir_yolo11n_416_s8_v1.espdl`, 416×416 INT8)
+   - 맥북에서 바로 비교 테스트 명령:
+     ```sh
+     pio run -e wakeupsir-v1-640 -t upload --upload-port /dev/cu.usbmodem5D2F0134341
+     pio run -e wakeupsir-v1-416 -t upload --upload-port /dev/cu.usbmodem5D2F0134341
+     ```
+   - 실기 테스트 후 웹 **사진 저장** 버튼으로 모은 실제 OV3660 내 방 사진(50~150장)을 추가해 v2 파인튜닝으로 확장할 수 있다.
 2. **기상 판정 로직**: 현재 화면에서 안정적으로 찾은 침대와 사람 박스의 위치/겹침을 비교한다. 알람시계를 움직이면 새 화면에서 침대 위치를 다시 찾고, 침대가 화면 밖에 있거나 검출이 불안정한 동안은 기상 판정을 보류한다. 사람이 침대 밖에서 연속으로 확인될 때 기상으로 판정하는 기준은 실기 시험으로 정한다.
 3. **주변장치 통합**: 검증된 LCD 1602, NS4168 스피커, GPIO14 물리 스위치를 알람·스누즈·기상 판정 흐름에 통합한다. 최종 알람 연동 시 자동으로 촬영·추론하되 웹 영상 송출은 디버그 용도로만 사용할 수 있다.
 

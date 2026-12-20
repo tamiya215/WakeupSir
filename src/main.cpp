@@ -52,7 +52,7 @@ constexpr size_t kExpectedFlash = 16 * kMiB;
 constexpr size_t kExpectedPsram = 8 * kMiB;
 constexpr size_t kTestBytes = 4 * kMiB;
 constexpr uint32_t kPsramCaps = MALLOC_CAP_SPIRAM | MALLOC_CAP_32BIT;
-#if defined(WAKEUPSIR_OBJECT_DETECTION) && !defined(WAKEUPSIR_YOLO11N_640)
+#if defined(WAKEUPSIR_OBJECT_DETECTION) && !defined(WAKEUPSIR_YOLO11N_640) && !defined(WAKEUPSIR_YOLO11N_416)
 constexpr size_t kWidth = 320;
 constexpr size_t kHeight = 240;
 #else
@@ -141,7 +141,7 @@ bool startCamera() {
   config.ledc_timer = LEDC_TIMER_0;
   config.ledc_channel = LEDC_CHANNEL_0;
   config.pixel_format = PIXFORMAT_JPEG;
-#if defined(WAKEUPSIR_OBJECT_DETECTION) && !defined(WAKEUPSIR_YOLO11N_640)
+#if defined(WAKEUPSIR_OBJECT_DETECTION) && !defined(WAKEUPSIR_YOLO11N_640) && !defined(WAKEUPSIR_YOLO11N_416)
   config.frame_size = FRAMESIZE_QVGA;
   config.jpeg_buffer_size = 96 * 1024;
 #else

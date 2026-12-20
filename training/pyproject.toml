@@ -1,0 +1,25 @@
+[project]
+name = "wakeupsir-training"
+version = "0.1.0"
+description = "YOLO11n 2-class (person, bed) fine-tuning and ESP-DL (.espdl) quantization pipeline for WakeupSir"
+requires-python = ">=3.10,<3.12"
+dependencies = [
+    "torch",
+    "torchvision",
+    "ultralytics",
+    "esp-ppq",
+    "onnx",
+    "onnxsim",
+    "requests",
+    "tqdm",
+    "pyyaml",
+]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu126" }
+torchvision = { index = "pytorch-cu126" }
+
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true

@@ -5,3 +5,16 @@
 .vscode/c_cpp_properties.json
 .vscode/launch.json
 .vscode/ipch
+
+# ML training environment, datasets, and intermediate artifacts
+/training/.venv/
+/training/datasets/
+/training/runs/
+/training/**/*.pt
+/training/**/*.onnx
+/training/**/*.cache
+/training/**/__pycache__/
+/models/*.info
+/models/*.json
+
+

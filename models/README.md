@@ -68,3 +68,15 @@ Model SHA-256
 ```text
 44f2354b72bd8267c34729e91adf456d5050e82fa3aa5b451ab956c67b732606
 ```
+
+## WakeupSir v1 (2-class: `person`, `bed`)
+
+Fine-tuned from official `yolo11n.pt` on a merged 2-class (`0: person`, `1: bed`) dataset combining COCO 2017 (`bed`-containing + extra `person` images: 4,082 train / 199 val) and Roboflow `lying-in-bed` v4 (1,377 train / 196 val, with 989 `bed` boxes auto-labeled via `yolo11l.pt`). Total: 5,459 train / 395 val images, trained 60 epochs at 640×640 on RTX 3070 (`mAP50 = 0.811`, `mAP50-95 = 0.619`; `person mAP50 = 0.775`, `bed mAP50 = 0.847`).
+
+Quantized to ESP32-S3 INT8 `.espdl` via `esp-ppq 1.3.16` (64 real val calibration images):
+
+- `wakeupsir-v1-640` (`wakeupsir_yolo11n_640_s8_v1.espdl`, 640 × 640 INT8)
+  - SHA-256: `5e1440c58b03038fe0c580d30c2e3ecbde2db7235bb0c5e8a87667812a341521`
+- `wakeupsir-v1-416` (`wakeupsir_yolo11n_416_s8_v1.espdl`, 416 × 416 INT8)
+  - SHA-256: `0589a8a4cf0835aa0d75541c6618375e7e96dd31c09828fa219b1fd68a6a3cd4`
+
