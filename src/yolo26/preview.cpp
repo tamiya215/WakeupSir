@@ -291,7 +291,9 @@ esp_err_t detectSeries(httpd_req_t *request) {
   unsigned representativeMs = 0;
   float bestFrameRank = -1.0f;
 
+  constexpr unsigned kAbsentChecks = 3;
   unsigned validSamples = 0;
+  bool earlyExit = false;
   for (unsigned sample = 0; sample < kSamples; ++sample) {
     if (sample > 0) {
       vTaskDelay(2);
@@ -348,6 +350,26 @@ esp_err_t detectSeries(httpd_req_t *request) {
       representativeIndex = sample;
       representativeMs = elapsedMs;
     }
+
+    // Stop early once both person and bed are decided (2+ matched votes, or 0 hits across 3 frames).
+    bool personConfirmedNow = false;
+    bool bedConfirmedNow = false;
+    for (const auto &track : tracks) {
+      if (track.votes >= kConfirmVotes) {
+        if (track.category == kPersonClass) personConfirmedNow = true;
+        if (track.category == kBedClass) bedConfirmedNow = true;
+      }
+    }
+    const bool personDecided = personConfirmedNow || (validSamples >= kAbsentChecks && personFrames == 0);
+    const bool bedDecided = bedConfirmedNow || (validSamples >= kAbsentChecks && bedFrames == 0);
+    if (personDecided && bedDecided) {
+      earlyExit = (sample + 1) < kSamples;
+      if (earlyExit) {
+        printf("[%s] Early exit after %u/%u frames (person=%u, bed=%u)\n",
+               kModelName, validSamples, kSamples, personFrames, bedFrames);
+      }
+      break;
+    }
   }
 
   if (validSamples == 0) {
@@ -383,12 +405,14 @@ esp_err_t detectSeries(httpd_req_t *request) {
 
   char duration[16];
   snprintf(duration, sizeof(duration), "%u", representativeMs);
-  char summary[224];
+  char summary[256];
   snprintf(summary, sizeof(summary),
-           "{\"model\":\"%s\",\"samples\":%u,\"personFrames\":%u,\"bedFrames\":%u,"
+           "{\"model\":\"%s\",\"samples\":%u,\"captured\":%u,\"earlyExit\":%s,"
+           "\"personFrames\":%u,\"bedFrames\":%u,"
            "\"personConfirmed\":%s,\"bedConfirmed\":%s,\"avgInferenceMs\":%u,"
            "\"durationMs\":%u,\"representative\":%u}",
-           kModelName, validSamples, personFrames, bedFrames,
+           kModelName, validSamples, kSamples, earlyExit ? "true" : "false",
+           personFrames, bedFrames,
            personConfirmed ? "true" : "false", bedConfirmed ? "true" : "false",
            totalInferenceMs / validSamples,
            static_cast<unsigned>((esp_timer_get_time() - started) / 1000),

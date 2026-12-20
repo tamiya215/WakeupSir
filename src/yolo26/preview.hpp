@@ -19,12 +19,13 @@ img,canvas{display:block;width:100%;aspect-ratio:4/3;object-fit:contain;backgrou
 button{font:inherit;font-weight:650;border:0;border-radius:.4rem;background:#87e5bc;color:#142c24;padding:.65rem .9rem;white-space:nowrap}
 button:disabled{opacity:.6}p{min-height:1.5rem;color:#b5c5d0}
 </style>
-<header><h1>WakeupSir 객체 인식</h1><div><button id="resume" hidden>미리보기</button> <button id="detect">객체 인식</button></div></header>
+<header><h1>WakeupSir 객체 인식</h1><div><button id="resume" hidden>미리보기</button> <button id="save">사진 저장</button> <button id="detect">객체 인식</button></div></header>
 <p id="status" role="status">카메라 연결 중…</p>
 <img id="preview" alt="WakeupSir 실시간 영상">
 <canvas id="image" width="320" height="240" aria-label="객체 인식 결과" hidden></canvas>
 <script>
 const button = document.querySelector('#detect');
+const saveButton = document.querySelector('#save');
 const resume = document.querySelector('#resume');
 const statusLine = document.querySelector('#status');
 const preview = document.querySelector('#preview');
@@ -97,6 +98,26 @@ function startPreview() {
   updateRate(++previewSession);
 }
 resume.onclick = startPreview;
+saveButton.onclick = async () => {
+  saveButton.disabled = true;
+  try {
+    const response = await fetch('/image', {cache:'no-store'});
+    if (!response.ok) throw new Error(await response.text());
+    const url = URL.createObjectURL(await response.blob());
+    const d = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    const name = `wakeupsir-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.jpg`;
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) {
+    statusLine.textContent = '사진 저장 실패 · ' + error.message;
+  } finally {
+    saveButton.disabled = false;
+  }
+};
 startPreview();
 window.addEventListener('pagehide', () => {
   ++previewSession;
@@ -146,7 +167,8 @@ button.onclick = async () => {
         series.personFrames >= 1 ? '사람 후보(1장)' : '사람 없음';
       const bedVerdict = series.bedConfirmed ? '침대 있음' :
         series.bedFrames >= 1 ? '침대 후보(1장)' : '침대 없음';
-      statusLine.textContent = `${personVerdict} (${series.personFrames}/${series.samples}) · ${bedVerdict} (${series.bedFrames}/${series.samples}) · ${series.model} · 평균 추론 ${(series.avgInferenceMs / 1000).toFixed(2)}초 · 총 ${(series.durationMs / 1000).toFixed(1)}초 · 표시 ${series.representative}번`;
+      const exitText = series.earlyExit ? ` · 조기 확정(${series.samples}/${series.captured}장)` : ` · ${series.samples}/${series.captured || series.samples}장`;
+      statusLine.textContent = `${personVerdict} (${series.personFrames}/${series.samples}) · ${bedVerdict} (${series.bedFrames}/${series.samples})${exitText} · ${series.model} · 평균 추론 ${(series.avgInferenceMs / 1000).toFixed(2)}초 · 총 ${(series.durationMs / 1000).toFixed(1)}초 · 표시 ${series.representative}번`;
     } else {
       statusLine.textContent = `검출 ${boxes.length}개 · 추론 ${(elapsed / 1000).toFixed(2)}초`;
     }
