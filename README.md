@@ -65,3 +65,11 @@ pio device monitor -b 115200
 카메라 영상과 검출 결과는 ESP32가 만든 로컬 Wi‑Fi에서 확인합니다. ESP-DL 빌드 설정과 공식 모델 정보는 [모델 문서](models/README.md), 테스트 스탠드의 SolidWorks·STL 파일은 [CAD 문서](cad/vision_test_stand/README.md)에 있습니다.
 
 사람과 침대 위치를 이용한 기상 판정, 알람 및 스누즈 로직, NTP 시간 동기화, 설정 저장은 후속 구현 범위입니다.
+
+## v2 416 모델
+
+`wakeupsir-v2-416`은 416×416 INT8 모델이다. 호스트 검증에서 v1 대비 일반 사람 재현율이 48.9%에서 61.4%로 올랐다. 누운 사람은 97.7%에서 94.3%, 침대는 68.4%에서 64.6%로 내려갔다. 이 수치는 v1 FP32와 v2 INT8 시뮬레이션의 비교이며, v2의 보드 실기 검증은 남아 있다. 학습 설정, 공식 모델과의 비교, 재현 명령은 [v2 학습 및 검증 보고서](models/WAKEUPSIR_V2_TRAINING_REPORT.md)에 있다.
+
+```sh
+pio run -e wakeupsir-v2-416 -t upload
+```

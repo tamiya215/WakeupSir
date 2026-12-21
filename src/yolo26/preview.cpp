@@ -70,7 +70,11 @@ constexpr char kModelName[] = "YOLO11n 640";
 #endif
 #elif defined(WAKEUPSIR_YOLO11N_416)
 constexpr int kInputSide = 416;
+#ifdef WAKEUPSIR_V2
+constexpr char kModelName[] = "WakeupSir v2 416";
+#else
 constexpr char kModelName[] = "WakeupSir v1 416";
+#endif
 #else
 constexpr int kInputSide = 320;
 constexpr char kModelName[] = "YOLO11n";

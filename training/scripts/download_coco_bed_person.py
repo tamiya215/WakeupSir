@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
-import urllib.request
+import shutil
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -87,7 +87,11 @@ def download_image(session: requests.Session, split: str, file_name: str, dest: 
     try:
         resp = session.get(url, timeout=30)
         resp.raise_for_status()
-        dest.write_bytes(resp.content)
+        if not resp.content.startswith(b"\xff\xd8"):
+            return False
+        temp = dest.with_suffix(".jpg.part")
+        temp.write_bytes(resp.content)
+        temp.replace(dest)
         return True
     except Exception:
         return False
@@ -100,6 +104,8 @@ def process_split(
     extra_person: int,
     workers: int,
     seed: int,
+    cache_dir: Path | None = None,
+    keep_cached_person: bool = False,
 ) -> dict[str, int]:
     print(f"[COCO] Parsing {ann_path.name}...")
     with open(ann_path, "r", encoding="utf-8") as f:
@@ -128,26 +134,36 @@ def process_split(
 
     if extra_person > 0 and person_only_img_ids:
         rng = random.Random(seed)
+        retained = set()
+        if keep_cached_person and cache_dir is not None:
+            cached_names = {image.name for image in (cache_dir / "images" / split).glob("*.jpg")}
+            retained = {img_id for img_id in person_only_img_ids if images[img_id]["file_name"] in cached_names}
+            if len(retained) > extra_person:
+                raise ValueError("The cache has more person-only images than requested.")
         sampled = rng.sample(
-            sorted(person_only_img_ids),
-            min(extra_person, len(person_only_img_ids)),
+            sorted(person_only_img_ids - retained),
+            min(extra_person, len(person_only_img_ids)) - len(retained),
         )
+        selected_ids.extend(sorted(retained))
         selected_ids.extend(sampled)
 
     img_dir = out_dir / "images" / split
     lbl_dir = out_dir / "labels" / split
     img_dir.mkdir(parents=True, exist_ok=True)
     lbl_dir.mkdir(parents=True, exist_ok=True)
+    selected_files = {images[img_id]["file_name"] for img_id in selected_ids}
+    if any(path.name not in selected_files for path in img_dir.glob("*.jpg")):
+        raise ValueError(f"{img_dir} contains images outside this selection. Use a new --out directory.")
 
     print(
         f"[COCO:{split}] Selected {len(selected_ids)} images "
         f"(bed-containing={len(bed_img_ids)}, extra-person={len(selected_ids) - len(bed_img_ids)})"
     )
 
-    session = requests.Session()
-    adapter = requests.adapters.HTTPAdapter(pool_connections=workers, pool_maxsize=workers)
-    session.mount("http://", adapter)
-    session.mount("https://", adapter)
+    retry = requests.adapters.Retry(
+        total=3, backoff_factor=0.5, status_forcelist=(429, 500, 502, 503, 504)
+    )
+    adapter = requests.adapters.HTTPAdapter(pool_maxsize=workers, max_retries=retry)
 
     ok_count = 0
     fail_count = 0
@@ -157,10 +173,18 @@ def process_split(
     def task(img_id: int) -> tuple[int, bool]:
         info = images[img_id]
         dest = img_dir / info["file_name"]
+        if cache_dir is not None and not dest.exists():
+            cached = cache_dir / "images" / split / dest.name
+            if cached.is_file() and cached.stat().st_size:
+                temp = dest.with_suffix(".jpg.part")
+                shutil.copyfile(cached, temp)
+                temp.replace(dest)
         ok = download_image(session, split, info["file_name"], dest)
         return img_id, ok
 
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    with requests.Session() as session, ThreadPoolExecutor(max_workers=workers) as pool:
+        session.mount("http://", adapter)
+        session.mount("https://", adapter)
         futures = [pool.submit(task, img_id) for img_id in selected_ids]
         for fut in tqdm(as_completed(futures), total=len(futures), desc=f"COCO {split}"):
             img_id, ok = fut.result()
@@ -198,7 +222,7 @@ def main() -> None:
     parser.add_argument(
         "--out",
         type=Path,
-        default=Path(__file__).resolve().parent.parent / "datasets" / "coco_bed_person",
+        default=Path(__file__).resolve().parent.parent / "datasets" / "coco_bed_person_v1_1",
         help="Output dataset directory",
     )
     parser.add_argument(
@@ -210,22 +234,38 @@ def main() -> None:
     parser.add_argument(
         "--extra-person-train",
         type=int,
-        default=400,
+        default=3600,
         help="Extra person-only images to sample from train2017 (for standing/out-of-bed person variety)",
     )
     parser.add_argument(
         "--extra-person-val",
         type=int,
-        default=50,
+        default=300,
         help="Extra person-only images to sample from val2017",
     )
     parser.add_argument("--workers", type=int, default=16, help="Parallel download threads")
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
+    parser.add_argument("--cache", type=Path, default=Path(__file__).resolve().parents[1] / "datasets" / "coco_bed_person")
+    parser.add_argument("--keep-cached-person", action="store_true", help="Keep cached train person-only images when expanding")
+    parser.add_argument("--split", choices=("train", "val", "both"), default="both")
     args = parser.parse_args()
 
     train_json, val_json = ensure_annotations(args.raw)
-    train_stats = process_split("train", train_json, args.out, args.extra_person_train, args.workers, args.seed)
-    val_stats = process_split("val", val_json, args.out, args.extra_person_val, args.workers, args.seed)
+    stats = {}
+    for split, annotations, count in (
+        ("train", train_json, args.extra_person_train),
+        ("val", val_json, args.extra_person_val),
+    ):
+        if args.split in (split, "both"):
+            stats[split] = process_split(
+                split, annotations, args.out, count, args.workers, args.seed, args.cache,
+                keep_cached_person=args.keep_cached_person and split == "train",
+            )
+    print(stats)
+    if any(split["failed"] for split in stats.values()):
+        raise SystemExit("Some COCO downloads failed; rerun to fill the cache before training.")
+    if args.split != "both":
+        return
 
     yaml_text = (
         f"path: {args.out.resolve().as_posix()}\n"
@@ -238,8 +278,6 @@ def main() -> None:
     (args.out / "data.yaml").write_text(yaml_text, encoding="utf-8")
 
     print("\n=== COCO bed+person summary ===")
-    print("train:", train_stats)
-    print("val:  ", val_stats)
     print("yaml: ", args.out / "data.yaml")
 
 

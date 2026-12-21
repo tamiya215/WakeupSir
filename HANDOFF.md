@@ -60,10 +60,10 @@ pio device monitor --port /dev/cu.usbmodem5D2F0134341 --baud 115200
 
 사용자는 사람과 침대만 필요할 것 같다고 말했다. 알람시계는 위치나 각도가 바뀔 수 있으므로 고정 침대 영역 대신 현재 카메라 화면에서 침대 위치를 자동으로 찾는 방향이 맞다. 기상 판정은 아직 구현하지 않았다.
 
-1. **2종(`person`, `bed`) 전용 모델 v1 파인튜닝 및 `.espdl` 변환 완료 (데스크탑 RTX 3070, 맥북 실기 검증 대기)**:
+1. **2종(`person`, `bed`) 전용 모델 v1 파인튜닝 및 `.espdl` 변환 완료 (데스크탑 RTX 3070, 맥북 실기에서 일반 사람 검출 저하 확인)**:
    - 데스크탑(Windows + RTX 3070)의 `training/` 파이프라인으로 COCO 2017(`bed` 포함 + 여유 `person`: train 4,082 / val 199) + Roboflow `lying-in-bed` v4(train 1,377 / val 196, `yolo11l.pt`로 `bed` 989박스 오토 라벨링)를 합쳐 총 **train 5,459장 / val 395장** 데이터셋(`0: person`, `1: bed`)을 구성해 YOLO11n 640×640 60에폭 파인튜닝을 완료했다.
    - 검증 지표 (`best.pt`): **전체 `mAP50 = 0.811` / `mAP50-95 = 0.619`** (`person mAP50 = 0.775`, `bed mAP50 = 0.847`).
-   - `esp-ppq 1.3.16`으로 ESP32-S3 INT8 `.espdl` 2종을 생성하고 펌웨어 환경(`WAKEUPSIR_TWO_CLASS`)을 추가했다(아직 맥북 ESP32-S3 실기 미검증):
+   - `esp-ppq 1.3.16`으로 ESP32-S3 INT8 `.espdl` 2종을 생성하고 펌웨어 환경(`WAKEUPSIR_TWO_CLASS`)을 추가했다. 아래 환경에서 실시한 맥북 실기는 문서 마지막 절에 기록했다.
      - `wakeupsir-v1-640` (`models/wakeupsir_yolo11n_640_s8_v1.espdl`, 640×640 INT8)
      - `wakeupsir-v1-416` (`models/wakeupsir_yolo11n_416_s8_v1.espdl`, 416×416 INT8)
    - 맥북에서 바로 비교 테스트 명령:
@@ -76,3 +76,17 @@ pio device monitor --port /dev/cu.usbmodem5D2F0134341 --baud 115200
 3. **주변장치 통합**: 검증된 LCD 1602, NS4168 스피커, GPIO14 물리 스위치를 알람·스누즈·기상 판정 흐름에 통합한다. 최종 알람 연동 시 자동으로 촬영·추론하되 웹 영상 송출은 디버그 용도로만 사용할 수 있다.
 
 한 단계씩 빌드, 업로드, 시리얼 로그, 실기 결과를 확인해 줘. 캡처 FPS, 모델 추론 지연, 캡처부터 검출 결과까지 걸린 시간, 실제 대상 검출 여부를 따로 기록해 줘. 물리 연결 상태와 실기 결과는 확인한 범위에서 보고해 줘.
+
+## WakeupSir v1.1 모델 재학습
+
+Windows RTX 3070에서 COCO 일반 사람 이미지 3,600장을 포함해 재학습 데이터 8,522장을 구성했다. Roboflow는 원본 사진의 파생본이 분할 사이에 겹치지 않도록 다시 나눴고, COCO와 합친 별도 테스트는 399장이다. v1 맥북 실기에서는 공식 COCO 모델과 비교해 사람을 자주 놓쳤다. 같은 기준으로 평가한 FP32 비교와 기존 INT8 출력 스케일은 [모델 보고서](models/WAKEUPSIR_V1_MODEL_REPORT.md#10-v1-실기-후속-분석과-v11-재학습)에 기록했다.
+
+검증은 해상도별로 진행한다. 먼저 공식 `yolo11n.pt`와 일반 사람, 누운 사람, 침대 검출을 비교한다. 이 FP32 게이트를 통과한 모델에 대해 ESP-PPQ `TorchExecutor`의 INT8 검출, Graphwise 오차, 출력 exponent와 INT8 NHWC 규격을 평가한다. 데스크탑 학습 결과는 `training/runs`에 보관한다. 맥북의 ESP32-S3에서 빌드, 플래시, 실제 OV3660 영상 검증을 수행한다.
+
+### v2 416 배포 후보와 맥북 검증
+
+학습 설정, 공식·v1 대비 검출 지표, 양자화 재현 명령은 [v2 학습 및 검증 보고서](models/WAKEUPSIR_V2_TRAINING_REPORT.md)에 있다.
+
+`models/wakeupsir_yolo11n_416_s8_v2.espdl`은 FP32와 ESP-PPQ INT8 시뮬레이션을 모두 통과했다. INT8 테스트 재현율은 일반 사람 61.4%, 누운 사람 94.3%, 침대 64.6%였다. 640은 FP32 게이트를 통과했으나 INT8에서 누운 사람 검출이 147/175건에서 111/175건으로 떨어져 배포를 보류했다.
+
+맥북에서 `pio run -e wakeupsir-v2-416`로 빌드하고, 연결 포트를 확인한 후 `pio run -e wakeupsir-v2-416 -t upload --upload-port /dev/cu.usbmodem5D2F0134341`로 플래시한다. 시리얼에 `WakeupSir v2 416`이 표시되면 빈 침대, 누운 사람, 침대 밖 사람과 어두운 영상에서 검출률과 추론 시간, PSRAM을 기록한다. [모델 검증 결과](models/WAKEUPSIR_V1_MODEL_REPORT.md#416-int8-게이트-통과)

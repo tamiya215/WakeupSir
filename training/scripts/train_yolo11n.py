@@ -13,19 +13,29 @@ def main() -> None:
     parser.add_argument(
         "--data",
         type=Path,
-        default=Path(__file__).resolve().parent.parent / "datasets" / "wakeupsir_v1" / "data.yaml",
+        default=Path(__file__).resolve().parents[1] / "datasets" / "wakeupsir_v1_1_grouped" / "data.yaml",
         help="Path to dataset data.yaml",
     )
-    parser.add_argument("--model", type=str, default="yolo11n.pt", help="Base YOLO11 checkpoint")
-    parser.add_argument("--epochs", type=int, default=60, help="Number of training epochs")
+    parser.add_argument("--model", default=str(Path(__file__).resolve().parents[1] / "datasets" / "yolo11n.pt"))
+    parser.add_argument("--epochs", type=int, default=30, help="Number of training epochs")
     parser.add_argument("--imgsz", type=int, default=640, help="Training image size")
     parser.add_argument("--batch", type=int, default=16, help="Batch size (16 fits comfortably on 8 GB RTX 3070)")
     parser.add_argument("--workers", type=int, default=4, help="DataLoader workers")
     parser.add_argument("--device", type=str, default="0", help="CUDA device")
-    parser.add_argument("--name", type=str, default="yolo11n_person_bed_640", help="Run name")
+    parser.add_argument("--name", default="yolo11n_person_bed_640_v1_1_grouped")
+    parser.add_argument("--freeze", type=int, default=10)
+    parser.add_argument("--lr0", type=float, default=0.0015)
+    parser.add_argument("--optimizer", default="AdamW")
+    parser.add_argument("--cache", choices=("ram", "disk"), default=None)
+    parser.add_argument("--teacher", type=Path, help="Optional frozen checkpoint for feature distillation")
+    parser.add_argument("--distillation-weight", type=float, default=1.0)
+    parser.add_argument("--resume", type=Path, help="Resume an interrupted run from last.pt")
     args = parser.parse_args()
 
     project_dir = Path(__file__).resolve().parent.parent / "runs" / "detect"
+    if args.resume:
+        YOLO(str(args.resume)).train(resume=True)
+        return
     model = YOLO(args.model)
     results = model.train(
         data=str(args.data.resolve()),
@@ -36,9 +46,20 @@ def main() -> None:
         workers=args.workers,
         project=str(project_dir),
         name=args.name,
-        exist_ok=True,
+        exist_ok=False,
         patience=15,
         pretrained=True,
+        cls_remap=True,
+        freeze=args.freeze,
+        optimizer=args.optimizer,
+        lr0=args.lr0,
+        lrf=0.1,
+        warmup_epochs=1.0,
+        warmup_bias_lr=0.0,
+        cos_lr=True,
+        cache=args.cache or False,
+        distill_model=str(args.teacher.resolve()) if args.teacher else None,
+        dis=args.distillation_weight,
         amp=True,
         # Bedroom / wide-angle camera friendly augmentations
         hsv_h=0.015,
@@ -46,8 +67,8 @@ def main() -> None:
         hsv_v=0.4,  # vary brightness for dark/morning rooms
         degrees=10.0,
         fliplr=0.5,
-        mosaic=1.0,
-        close_mosaic=10,
+        mosaic=0.5,
+        close_mosaic=6,
     )
     print("\n=== Training Complete ===")
     print("Save dir:", results.save_dir)

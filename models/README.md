@@ -80,3 +80,16 @@ Quantized to ESP32-S3 INT8 `.espdl` via `esp-ppq 1.3.16` (64 real val calibratio
 - `wakeupsir-v1-416` (`wakeupsir_yolo11n_416_s8_v1.espdl`, 416 × 416 INT8)
   - SHA-256: `0589a8a4cf0835aa0d75541c6618375e7e96dd31c09828fa219b1fd68a6a3cd4`
 
+## WakeupSir v1.1 evaluation
+
+The v1 device test reported lower person detection than the official COCO model. The same-image FP32 benchmark reproduced the drop on COCO images containing people and no beds. The 640 model's box recall fell from 69.0% to 53.5% at confidence 0.25 and match IoU 0.50. The 416 v1 score head also used a coarser scale on its largest-stride output, with exponent `0`.
+
+The v1.1 pipeline compares both input sizes against official `yolo11n.pt` on held-out COCO and Roboflow annotations. The export gate checks the simulated detections, graphwise quantization error, and the six INT8 output tensor descriptors. The dataset, comparison method, and model results are recorded in [the model report](WAKEUPSIR_V1_MODEL_REPORT.md#10-v1-실기-후속-분석과-v11-재학습).
+
+## WakeupSir v2 416
+
+The dataset, training runs, quantization commands, and comparison with v1 and official YOLO11n are documented in the [v2 training report](WAKEUPSIR_V2_TRAINING_REPORT.md).
+
+`wakeupsir_yolo11n_416_s8_v2.espdl` passed FP32 and INT8 host validation. The 2,818,496-byte model uses 416 × 416 INT8 RGB input and two classes, `person` and `bed`. Its three score exponents are `(-3, -3, -2)`. SHA-256 is `5474b232d14a930c89ee8b73be40b11137b6127c7d93cab4c34f052950164a81`.
+
+Build and flash the 416 model on the Mac with `pio run -e wakeupsir-v2-416 -t upload`. Device build and OV3660 camera verification remain pending. The 640 candidate passed FP32 evaluation and was withheld after its INT8 detection gate failed. See [the model report](WAKEUPSIR_V1_MODEL_REPORT.md#10-v1-실기-후속-분석과-v11-재학습) for the metric tables and calibration details.
