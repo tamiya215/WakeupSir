@@ -92,4 +92,18 @@ The dataset, training runs, quantization commands, and comparison with v1 and of
 
 `wakeupsir_yolo11n_416_s8_v2.espdl` passed FP32 and INT8 host validation. The 2,818,496-byte model uses 416 × 416 INT8 RGB input and two classes, `person` and `bed`. Its three score exponents are `(-3, -3, -2)`. SHA-256 is `5474b232d14a930c89ee8b73be40b11137b6127c7d93cab4c34f052950164a81`.
 
-Build and flash the 416 model on the Mac with `pio run -e wakeupsir-v2-416 -t upload`. Device build and OV3660 camera verification remain pending. The 640 candidate passed FP32 evaluation and was withheld after its INT8 detection gate failed. See [the model report](WAKEUPSIR_V1_MODEL_REPORT.md#10-v1-실기-후속-분석과-v11-재학습) for the metric tables and calibration details.
+Build and flash the 416 model on the Mac with `pio run -e wakeupsir-v2-416 -t upload`. The ESP32-S3 has booted with the v2 model and captured VGA JPEGs from the OV3660. The 640 candidate passed FP32 evaluation and was withheld after its INT8 detection gate failed. See [the model report](WAKEUPSIR_V1_MODEL_REPORT.md#10-v1-실기-후속-분석과-v11-재학습) for the metric tables and calibration details.
+
+### ESPDet-Pico 224 face detection
+
+The v2-416 build embeds the ESP32-S3 INT8 face model from Espressif's
+[`human_face_detect` 0.5.3 package](https://components.espressif.com/components/espressif/human_face_detect/versions/0.5.3).
+It runs on frames where YOLO11n finds no person. The preview labels the face
+box separately. Matching face detections in two frames can confirm person
+presence. The model's [MIT license](espdet-pico/LICENSE) is included alongside it.
+
+Model SHA-256
+
+```text
+c9a991e00aeca4009eb2771e3fccf7a7ff8a47781a90dc66701692fcdf1f1b5e
+```

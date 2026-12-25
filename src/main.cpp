@@ -29,6 +29,7 @@
 #endif
 #ifdef WAKEUPSIR_OBJECT_DETECTION
 #include "yolo26/preview.hpp"
+#include "yolo26/alarm.hpp"
 #endif
 
 namespace {
@@ -241,6 +242,9 @@ esp_err_t previewPage(httpd_req_t *request) {
   httpd_resp_set_type(request, "text/html; charset=utf-8");
   httpd_resp_set_hdr(request, "Cache-Control", "no-store");
 #ifdef WAKEUPSIR_OBJECT_DETECTION
+  if (std::strcmp(request->uri, "/alarm") == 0) {
+    return httpd_resp_send(request, kAlarmPage, sizeof(kAlarmPage) - 1);
+  }
   return httpd_resp_send(request, kDetectionPage, sizeof(kDetectionPage) - 1);
 #else
   return httpd_resp_send(request, kPreviewHtml, sizeof(kPreviewHtml) - 1);
@@ -343,6 +347,8 @@ bool startPreviewServers() {
   // The SDK monitors the CPU0 idle task. Run synchronous inference on CPU1.
   config.core_id = 1;
   config.stack_size = 12 * 1024;
+  httpd_uri_t alarm = page;
+  alarm.uri = "/alarm";
   httpd_uri_t detection = page;
   detection.uri = "/detect";
   detection.handler = detectWithPreviewPaused;
@@ -365,6 +371,7 @@ bool startPreviewServers() {
       httpd_register_uri_handler(pageServer, &fps) == ESP_OK &&
 #ifdef WAKEUPSIR_OBJECT_DETECTION
       httpd_register_uri_handler(pageServer, &detection) == ESP_OK &&
+      httpd_register_uri_handler(pageServer, &alarm) == ESP_OK &&
       httpd_register_uri_handler(pageServer, &snapshot) == ESP_OK &&
 #endif
       httpd_start(&streamServer, &streamConfig) == ESP_OK &&

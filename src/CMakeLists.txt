@@ -8,7 +8,10 @@ if(WAKEUPSIR_TWO_CLASS)
     if(WAKEUPSIR_YOLO11N_416)
         if(WAKEUPSIR_V2)
             set(model "${PROJECT_DIR}/models/wakeupsir_yolo11n_416_s8_v2.espdl")
-            target_compile_definitions(${COMPONENT_LIB} PRIVATE WAKEUPSIR_V2)
+            set(face_model "${PROJECT_DIR}/models/espdet-pico/espdet_pico_224_224_face.espdl")
+            target_compile_definitions(${COMPONENT_LIB} PRIVATE
+                WAKEUPSIR_V2 WAKEUPSIR_FACE_MODEL_PATH="${face_model}"
+            )
         else()
             set(model "${PROJECT_DIR}/models/wakeupsir_yolo11n_416_s8_v1.espdl")
         endif()
@@ -23,7 +26,7 @@ elseif(WAKEUPSIR_YOLO11N_640)
 else()
     set(model "${PROJECT_DIR}/models/coco_detect_yolo11n_320_s8_v1.espdl")
 endif()
-set_source_files_properties(yolo26/model.S PROPERTIES OBJECT_DEPENDS "${model}")
+set_source_files_properties(yolo26/model.S PROPERTIES OBJECT_DEPENDS "${model};${face_model}")
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     WAKEUPSIR_OPTIMIZED_ESP_DL
     WAKEUPSIR_OBJECT_DETECTION

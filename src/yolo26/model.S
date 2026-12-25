@@ -10,3 +10,11 @@ wakeupsir_detector_model:
     .incbin "models/yolo26n_512_s8_s3.espdl"
 #endif
     .size wakeupsir_detector_model, . - wakeupsir_detector_model
+
+#ifdef WAKEUPSIR_FACE_MODEL_PATH
+    .balign 16
+    .global wakeupsir_face_model
+wakeupsir_face_model:
+    .incbin WAKEUPSIR_FACE_MODEL_PATH
+    .size wakeupsir_face_model, . - wakeupsir_face_model
+#endif
